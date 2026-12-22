@@ -76,6 +76,11 @@ class Toolbox:
             tools += self._outlook_tools()
         if self.config["home_assistant"]["enabled"]:
             tools += self._home_tools()
+        if self.config["flow"]["enabled"]:
+            from . import flow
+            if connection := flow.connect():
+                client, specs = connection
+                tools += [flow.FlowTool(client, spec, self) for spec in specs]
         return tools
 
     def _pc_tools(self):

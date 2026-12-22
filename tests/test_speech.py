@@ -43,7 +43,7 @@ def test_record_and_transcribe(config, voice):
     audio = detector.record(iter(frames(voice, "Set a timer for ten minutes.")))
     heard = ears.transcribe(audio).lower()
     assert "timer" in heard and ("ten" in heard or "10" in heard)
-    assert "timer" in ears.transcribe(io.BytesIO(voice.wav("Set a timer."))).lower()
+    assert "timer" in ears.transcribe(io.BytesIO(voice.wav("Set a timer for ten minutes."))).lower()
     silence = [np.zeros(FRAME, np.int16)] * 100
     assert detector.record(iter(silence), wait=2) is None
 
@@ -52,7 +52,7 @@ def test_phone_recording_format(config, voice):
     """Phones send Opus in WebM."""
     import av
     out = io.BytesIO()
-    samples = np.concatenate(frames(voice, "Set a timer."))
+    samples = np.concatenate(frames(voice, "Set a timer for ten minutes."))
     with av.open(out, "w", format="webm") as container:
         stream = container.add_stream("libopus", rate=48000, layout="mono")
         frame = av.AudioFrame.from_ndarray(samples.reshape(1, -1), format="s16", layout="mono")

@@ -21,14 +21,14 @@ Settings are in `config.toml`. Restart Jarvis after changing them.
 
 ## What leaves this PC
 
-Audio never does. The text of what you say, Jarvis's replies, and anything its tools read (file names, tasks, and, if you turn them on, email, calendar, and smart home devices) go to the Claude API. The default model requires Anthropic to keep that data for 30 days.
+Audio never does. The text of what you say, Jarvis's replies, and anything its tools read (file names, tasks, and, if you turn them on, email, calendar, smart home devices, and Flow) go to the Claude API. The default model requires Anthropic to keep that data for 30 days.
 
-`data/` holds your remembered facts, tasks, and phone token. Git ignores it, along with `.env` and `config.toml`.
+`data/` holds your remembered facts, tasks, phone token, and Flow sign-in. Git ignores it, along with `.env` and `config.toml`.
 
 ## Safety limits
 
 - It can draft email but has no way to send it.
-- It can't control locks, garage doors, or alarms, delete files, or run programs that aren't in the Start menu.
+- It can't control locks, garage doors, or alarms. On its own it can't delete files or run programs that aren't in the Start menu; if you turn on Flow, a Flow command you approve could.
 - After it reads email, a calendar, or the web, it asks for a spoken "yes" before it opens a website, saves a memory or task, or controls a device. From a phone, those steps are declined.
 
 ## Personal and work
@@ -42,6 +42,15 @@ Set `enabled = true` under `[outlook]`. This needs classic Outlook and reads its
 ## Optional: smart home
 
 This needs [Home Assistant](https://www.home-assistant.io). Set `enabled = true` and the address under `[home_assistant]`, then add `HASS_TOKEN=your long-lived token` to `.env`.
+
+## Optional: your other computers, through Flow Personal
+
+1. Run `& ".\Start Jarvis.cmd" --connect-flow`, then sign in and allow Jarvis in the browser. The sign-in is encrypted for your Windows account in `data/`.
+2. Set `enabled = true` under `[flow]` and restart Jarvis.
+
+Jarvis can look things up freely. For anything that isn't marked read-only it reads the request aloud and waits for your "yes," and Flow's own approval still applies after that. It can't approve requests in Flow or take screenshots. From the phone app, only lookups work.
+
+What Flow returns goes to the Claude API. Only add computers you own, never a client's.
 
 ## Optional: talk from your phone
 

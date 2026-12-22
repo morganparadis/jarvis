@@ -1,4 +1,4 @@
-"""python -m jarvis [--text | --set-key | --devices]"""
+"""python -m jarvis [--text | --set-key | --connect-flow | --devices]"""
 import argparse
 import getpass
 import sys
@@ -21,10 +21,21 @@ def main():
     parser = argparse.ArgumentParser(prog="jarvis")
     parser.add_argument("--text", action="store_true", help="type instead of talking")
     parser.add_argument("--set-key", action="store_true", help="save your Anthropic API key")
+    parser.add_argument("--connect-flow", action="store_true", help="sign in to Flow Personal")
     parser.add_argument("--devices", action="store_true", help="list microphones and speakers")
     args = parser.parse_args()
     if args.set_key:
         return set_key()
+    if args.connect_flow:
+        from . import flow
+        print("Opening Flow Personal in your browser. You have five minutes to sign in and allow Jarvis.")
+        try:
+            flow.sign_in()
+            names = [t["name"] for t in flow.usable(flow.FlowClient().list_tools())]
+        except (flow.FlowError, OSError) as error:
+            sys.exit(f"Could not connect to Flow: {error}")
+        print(f"Connected. Tools Jarvis can use: {', '.join(names)}")
+        return print("Now set enabled = true under [flow] in config.toml and restart Jarvis.")
     if args.devices:
         import sounddevice
         return print(sounddevice.query_devices())

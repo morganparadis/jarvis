@@ -22,5 +22,8 @@ enabled = false                    # classic Outlook only. Email and calendar te
 enabled = false                    # also set HASS_TOKEN in .env
 url = "http://homeassistant.local:8123"
 
+[flow]
+enabled = false                    # Flow Personal; first run .\jarvis.ps1 --connect-flow
+
 [files]
 search_dirs = ["~/Desktop", "~/Documents", "~/Downloads"]
