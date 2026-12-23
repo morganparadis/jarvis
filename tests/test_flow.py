@@ -130,3 +130,12 @@ def test_approval_rules(server):
     assert "whoami" in asked[0] and len(server.calls) == 1
     box.confirm = lambda question: True
     assert run.call({"command": "whoami"}) == "ok"
+
+
+def test_real_tool_names_that_stay_out():
+    kept = ["list_computers", "run_command", "request_reboot", "get_patch_status"]
+    out = ["take_screenshot", "remote_input", "request_reimage", "decide_action_approval", "begin_remote_viewer",
+           "show_my_computers"]
+    specs = [{"name": n, "description": ""} for n in kept + out]
+    specs.append({"name": "new_thing", "description": "App-only: something."})
+    assert [s["name"] for s in flow.usable(specs)] == kept

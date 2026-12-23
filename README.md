@@ -52,7 +52,7 @@ This needs [Home Assistant](https://www.home-assistant.io). Set `enabled = true`
 1. Run `& ".\Start Jarvis.cmd" --connect-flow`, then sign in and allow Jarvis in the browser. The sign-in is encrypted for your Windows account in `data/`.
 2. Set `enabled = true` under `[flow]` and restart Jarvis.
 
-Jarvis can look things up freely. For anything that isn't marked read-only it reads the request aloud and waits for your "yes," and Flow's own approval still applies after that. It can't approve requests in Flow or take screenshots. From the phone app, only lookups work.
+Jarvis can look things up freely. For anything that isn't marked read-only it reads the request aloud and waits for your "yes," and Flow's own approval still applies after that. It can't approve requests in Flow, take screenshots, control the mouse and keyboard, or reset a computer. From the phone app, only lookups work.
 
 What Flow returns goes to Claude. Only add computers you own, never a client's.
 

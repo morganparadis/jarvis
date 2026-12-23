@@ -23,7 +23,8 @@ SCOPE = "personal.mcp offline_access"
 CALLBACK_PORT = 48714
 # Approving stays with the user, in Flow. Screenshots could capture a client's
 # screen and would be sent to Claude, so they stay out too.
-NEVER = re.compile(r"approv|reject|screen|capture", re.I)
+# Wiping a PC and blind mouse control are too risky by voice, and viewers need Flow's own app.
+NEVER = re.compile(r"approv|reject|screen|capture|reimage|remote_input|viewer|^show_", re.I)
 MAX_RESULT = 20_000
 
 
@@ -236,7 +237,8 @@ class FlowTool:
 
 
 def usable(specs):
-    return [s for s in specs if not NEVER.search(s["name"]) and re.fullmatch(r"[\w-]{1,100}", s["name"], re.A)]
+    return [s for s in specs if not NEVER.search(s["name"]) and re.fullmatch(r"[\w-]{1,100}", s["name"], re.A)
+            and not s.get("description", "").startswith("App-only")]
 
 
 _shared = None
