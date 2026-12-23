@@ -9,6 +9,7 @@ import numpy as np
 
 RATE = 16000
 FRAME = 1280  # 80 ms, the size the wake word model expects
+LOUDNESS = 0.15
 
 
 def find_device(name, kind):
@@ -72,18 +73,36 @@ class WakeWord:
 
 
 class Voice:
-    def __init__(self, config):
-        from piper_tts import PiperVoice
-        folder = Path(config["runtime_dir"]) / "models" / "piper"
+    """A Kokoro voice such as bm_george, or a Piper one such as en_GB-alan-medium (faster, less natural)."""
+
+    def __init__(self, config, name=None):
+        name = name or config["voice"]["voice"]
+        models = Path(config["runtime_dir"]) / "models"
         self.lock = threading.Lock()
-        self.voice = PiperVoice.load(str(folder / f"{config['voice']['piper_voice']}.onnx"))
-        self.rate = self.voice.config.sample_rate
+        if "-" in name:
+            from piper_tts import PiperVoice
+            piper = PiperVoice.load(str(models / "piper" / f"{name}.onnx"))
+            self.rate = piper.config.sample_rate
+            self.make = lambda text: [c.audio_float_array for c in piper.synthesize(text)]
+        else:
+            from kokoro_onnx import Kokoro
+            kokoro = Kokoro(str(models / "kokoro" / "kokoro-v1.0.onnx"), str(models / "kokoro" / "voices-v1.0.bin"))
+            if name not in kokoro.get_voices():
+                raise SystemExit(f'There is no voice called "{name}". See [voice] in config.example.toml.')
+            language = "en-gb" if name.startswith("b") else "en-us"
+            self.rate = 24000
+            self.make = lambda text: [kokoro.create(text, voice=name, lang=language)[0]]
+            self.make("Ready.")  # the first one is slow
 
     def speak(self, text):
-        """Returns int16 samples at self.rate."""
+        """Returns int16 samples at self.rate, at an even volume."""
         with self.lock:
-            parts = [np.frombuffer(c.audio_int16_bytes, np.int16) for c in self.voice.synthesize(text)]
-        return np.concatenate(parts) if parts else np.zeros(0, np.int16)
+            parts = self.make(text)
+        sound = np.concatenate([np.ravel(p) for p in parts]) if parts else np.zeros(0)
+        if not sound.any():
+            return np.zeros(0, np.int16)
+        gain = min(LOUDNESS / np.sqrt(np.mean(sound ** 2)), 0.97 / np.abs(sound).max())
+        return (sound * gain * 32767).astype(np.int16)
 
     def wav(self, text):
         out = io.BytesIO()
@@ -96,49 +115,78 @@ class Voice:
 
 
 class Speaker:
-    """Plays sentences in order on a background thread and can be cut off."""
+    """Plays sentences in order, preparing the next while one plays, and can be cut off."""
 
     def __init__(self, voice, device=None):
         import sounddevice
         self.voice = voice
-        self.queue = queue.Queue()
-        self.stopped = threading.Event()
+        self.texts, self.sounds = queue.Queue(), queue.Queue()
+        self.turn = 0  # goes up at each stop; anything from an earlier turn is dropped
+        self.pending = 0
+        self.changed = threading.Condition()
+        self.playing = threading.Lock()
         self.stream = sounddevice.OutputStream(samplerate=voice.rate, channels=1, dtype="int16", device=device)
         self.stream.start()
-        threading.Thread(target=self._work, daemon=True).start()
+        for job in (self._prepare, self._play):
+            threading.Thread(target=job, daemon=True).start()
+
+    def _add(self, where, item):
+        with self.changed:
+            self.pending += 1
+            where.put((self.turn, item))
 
     def say(self, text):
-        self.queue.put(text)
+        self._add(self.texts, text)
 
     def beep(self, pitch=880):
         t = np.arange(int(self.voice.rate * 0.12)) / self.voice.rate
-        self.queue.put((np.sin(2 * np.pi * pitch * t) * np.hanning(len(t)) * 6000).astype(np.int16))
+        self._add(self.sounds, (np.sin(2 * np.pi * pitch * t) * np.hanning(len(t)) * 6000).astype(np.int16))
 
     @property
     def busy(self):
-        return self.queue.unfinished_tasks > 0
+        return self.pending > 0
+
+    def wait(self):
+        """Return once everything has been said."""
+        with self.changed:
+            self.changed.wait_for(lambda: not self.pending)
 
     def stop(self):
         """Drop everything queued and return once playback has ended."""
-        self.stopped.set()
-        self.queue.join()
-        self.stopped.clear()
+        with self.changed:
+            self.turn += 1
+            self.pending = 0
+            self.changed.notify_all()
+        with self.playing:
+            pass
 
-    def _work(self):
+    def _prepare(self):
         while True:
-            item = self.queue.get()
+            turn, text = self.texts.get()
+            sound = np.zeros(0, np.int16)
             try:
-                if not self.stopped.is_set():
-                    samples = self.voice.speak(item) if isinstance(item, str) else item
-                    step = self.voice.rate // 10
-                    for i in range(0, len(samples), step):
-                        if self.stopped.is_set():
+                if turn == self.turn:
+                    sound = self.voice.speak(text)
+            except Exception as error:
+                print(f"[voice] {error!r}")
+            self.sounds.put((turn, sound))
+
+    def _play(self):
+        step = self.voice.rate // 10
+        while True:
+            turn, sound = self.sounds.get()
+            try:
+                with self.playing:
+                    for i in range(0, len(sound), step):
+                        if turn != self.turn:
                             break
-                        self.stream.write(samples[i:i + step].reshape(-1, 1))
+                        self.stream.write(sound[i:i + step].reshape(-1, 1))
             except Exception as error:
                 print(f"[speaker] {error!r}")
-            finally:
-                self.queue.task_done()
+            with self.changed:
+                if turn == self.turn:
+                    self.pending -= 1
+                    self.changed.notify_all()
 
 
 class SpeechDetector:

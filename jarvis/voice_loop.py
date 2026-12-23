@@ -95,7 +95,7 @@ class VoiceLoop:
         self.wait_until_quiet()
 
     def wait_until_quiet(self):
-        self.speaker.queue.join()
+        self.speaker.wait()
         self.flush()
 
     def answer(self, text):

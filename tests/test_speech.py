@@ -64,11 +64,51 @@ def test_phone_recording_format(config, voice):
     assert "timer" in Ears(config).transcribe(out).lower()
 
 
+def test_speaker_order_and_stop(monkeypatch):
+    """No sound device: a slow voice, and a stream that records what would play."""
+    import sounddevice
+    from jarvis.speech import Speaker
+    played = []
+
+    class Stream:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            pass
+
+        def write(self, block):
+            played.append(int(block[0, 0]))
+            time.sleep(0.05)
+    monkeypatch.setattr(sounddevice, "OutputStream", Stream)
+
+    def speak(text):
+        time.sleep(0.3)
+        return np.full(400, int(text), np.int16)
+    speaker = Speaker(NS(rate=1000, speak=speak))
+    begun = time.monotonic()
+    speaker.say("1")
+    speaker.say("2")
+    speaker.wait()
+    assert played == [1] * 4 + [2] * 4 and not speaker.busy
+    assert time.monotonic() - begun < 0.95  # one after the other would take 1.0
+    played.clear()
+    for text in "345":
+        speaker.say(text)
+    time.sleep(0.4)
+    begun = time.monotonic()
+    speaker.stop()
+    assert time.monotonic() - begun < 0.15 and not speaker.busy
+    speaker.say("6")
+    speaker.wait()
+    assert 6 in played and not {4, 5} & set(played)
+
+
 def test_whole_conversation(config, voice, monkeypatch):
     """Wake word, question, spoken yes, and reply, with audio fed in at real speed."""
     class QuietSpeaker:
         def __init__(self, *args):
-            self.queue, self.busy, self.said = queue.Queue(), False, []
+            self.busy, self.said = False, []
 
         def say(self, text):
             self.said.append(text)
@@ -77,6 +117,9 @@ def test_whole_conversation(config, voice, monkeypatch):
             pass
 
         def stop(self):
+            pass
+
+        def wait(self):
             pass
     monkeypatch.setattr(voice_loop, "Speaker", QuietSpeaker)
     loop = voice_loop.VoiceLoop(config, Ears(config), voice)

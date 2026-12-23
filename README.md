@@ -19,6 +19,8 @@ Options: `--text` to type instead of talk, `--devices` to list microphones and s
 
 Settings are in `config.toml`. Restart Jarvis after changing them.
 
+To change the voice, set `voice` under `[voice]`. The British men are `bm_george`, `bm_lewis`, `bm_daniel`, and `bm_fable`. On a slow PC, `en_GB-alan-medium` answers sooner but sounds less natural; run `setup.ps1` again to download it.
+
 ## What leaves this PC
 
 Audio never does. The text of what you say, Jarvis's replies, and anything its tools read (file names, tasks, and, if you turn them on, email, calendar, smart home devices, and Flow) go to Claude through the account signed in on this PC. If that is a work account, the conversations run under your employer's plan and its data rules, so check that they're fine with personal use. The default model requires Anthropic to keep that data for 30 days.

@@ -7,7 +7,7 @@ effort = "low"                     # low is fastest; medium or high thinks longe
 [voice]
 wake_threshold = 0.5               # raise if it wakes by accident, lower if it misses you
 whisper_model = "small.en"
-piper_voice = "en_GB-alan-medium"
+voice = "bm_george"                # British men: bm_george, bm_lewis, bm_daniel, bm_fable
 microphone = ""                    # part of a device name, for example "Yeti"; empty = Windows default
 speaker = ""
 
