@@ -1,4 +1,5 @@
 anthropic>=1.5
+claude-agent-sdk>=0.2.203
 faster-whisper
 openwakeword
 piper-tts

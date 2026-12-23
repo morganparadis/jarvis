@@ -15,4 +15,4 @@ if (-not (Test-Path config.toml)) {
 }
 & $python -m jarvis.models
 if ($LASTEXITCODE) { throw "Model download failed." }
-Write-Host "Done. Next: .\jarvis.ps1 --set-key, then .\jarvis.ps1"
+Write-Host "Done. Next: .\jarvis.ps1 --sign-in, then .\jarvis.ps1"

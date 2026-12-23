@@ -4,9 +4,9 @@ A personal voice assistant for Windows. Say "Hey Jarvis," talk, and it answers o
 
 ## Set up
 
-1. Get an API key at <https://platform.claude.com>. API use is billed separately from a Claude subscription. (If you have the `ant` CLI, `ant auth login` works in place of a key: <https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart>.)
-2. On a new PC, install Python 3.12, then run `powershell -ExecutionPolicy Bypass -File setup.ps1`. Add `-RuntimeDir C:\JarvisRuntime` to choose where about 1.5 GB of libraries and speech models go.
-3. Save the key: `& ".\Start Jarvis.cmd" --set-key`
+1. You need a paid Claude plan. Jarvis uses the same limits as the rest of your Claude use, and it ignores API keys.
+2. On a new PC, install Python 3.12, then run `powershell -ExecutionPolicy Bypass -File setup.ps1`. Add `-RuntimeDir C:\JarvisRuntime` to choose where about 2 GB of libraries and speech models go.
+3. If Claude Code isn't already signed in on this PC, run `& ".\Start Jarvis.cmd" --sign-in`. Jarvis and Claude Code share one sign-in, so changing it changes both. Run it again whenever Jarvis says it isn't signed in.
 4. Double-click `Start Jarvis.cmd`.
 
 Options: `--text` to type instead of talk, `--devices` to list microphones and speakers.
@@ -21,7 +21,9 @@ Settings are in `config.toml`. Restart Jarvis after changing them.
 
 ## What leaves this PC
 
-Audio never does. The text of what you say, Jarvis's replies, and anything its tools read (file names, tasks, and, if you turn them on, email, calendar, smart home devices, and Flow) go to the Claude API. The default model requires Anthropic to keep that data for 30 days.
+Audio never does. The text of what you say, Jarvis's replies, and anything its tools read (file names, tasks, and, if you turn them on, email, calendar, smart home devices, and Flow) go to Claude through the account signed in on this PC. If that is a work account, the conversations run under your employer's plan and its data rules, so check that they're fine with personal use. The default model requires Anthropic to keep that data for 30 days.
+
+Jarvis doesn't save conversation transcripts on this PC, and it can't use the connectors (Slack, email, and so on) or files that Claude Code on this PC can.
 
 `data/` holds your remembered facts, tasks, phone token, and Flow sign-in. Git ignores it, along with `.env` and `config.toml`.
 
@@ -33,7 +35,7 @@ Audio never does. The text of what you say, Jarvis's replies, and anything its t
 
 ## Personal and work
 
-Tasks are kept in separate personal and work lists that contain only what you tell Jarvis. It has no connection to any client's systems. Don't connect it to a client's VM, Slack, or Outlook without that client's written approval, because what it reads goes to the Claude API.
+Tasks are kept in separate personal and work lists that contain only what you tell Jarvis. It has no connection to any client's systems. Don't connect it to a client's VM, Slack, or Outlook without that client's written approval, because what it reads goes to Claude.
 
 ## Optional: email and calendar
 
@@ -50,7 +52,7 @@ This needs [Home Assistant](https://www.home-assistant.io). Set `enabled = true`
 
 Jarvis can look things up freely. For anything that isn't marked read-only it reads the request aloud and waits for your "yes," and Flow's own approval still applies after that. It can't approve requests in Flow or take screenshots. From the phone app, only lookups work.
 
-What Flow returns goes to the Claude API. Only add computers you own, never a client's.
+What Flow returns goes to Claude. Only add computers you own, never a client's.
 
 ## Optional: talk from your phone
 
@@ -64,3 +66,5 @@ The PC has to be on with Jarvis running.
 ## Tests
 
 `D:\JarvisRuntime\venv\Scripts\python.exe -m pytest`
+
+To include tests against the real Claude, which use a little of your plan, set `$env:JARVIS_LIVE = "1"` first.

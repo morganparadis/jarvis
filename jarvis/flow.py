@@ -22,7 +22,7 @@ MCP = f"{BASE}/api/v1/mcp"
 SCOPE = "personal.mcp offline_access"
 CALLBACK_PORT = 48714
 # Approving stays with the user, in Flow. Screenshots could capture a client's
-# screen and would be sent to the Claude API, so they stay out too.
+# screen and would be sent to Claude, so they stay out too.
 NEVER = re.compile(r"approv|reject|screen|capture", re.I)
 MAX_RESULT = 20_000
 

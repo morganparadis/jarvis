@@ -1,12 +1,16 @@
-"""Fast tests: no microphone, network, or API key needed."""
+"""Fast tests: no microphone, network, or Claude sign-in needed."""
+import asyncio
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from types import SimpleNamespace as NS
 
 import pytest
+from claude_agent_sdk import AssistantMessage, RateLimitEvent, RateLimitInfo, ResultMessage, StreamEvent, TextBlock
 
+from jarvis import brain as brain_module
 from jarvis import phone, tools
 from jarvis.brain import Brain
 from jarvis.config import ROOT, merge
@@ -24,69 +28,147 @@ def config(tmp_path, monkeypatch):
     return merge(BASE, {"files": {"search_dirs": [str(tmp_path)]}})
 
 
-class FakeStream:
-    def __init__(self, texts, blocks, stop):
-        self.texts, self.blocks, self.stop = texts, blocks, stop
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        pass
-
-    def __iter__(self):
-        for text in self.texts:
-            yield NS(type="text", text=text)
-
-    def get_final_message(self):
-        return NS(content=self.blocks, stop_reason=self.stop, container=None,
-                  usage=NS(input_tokens=1, output_tokens=1, cache_read_input_tokens=0,
-                           cache_creation_input_tokens=0))
-
-
-def fake_client(*streams):
-    calls, left = [], list(streams)
-
-    def stream(**kwargs):
-        calls.append({**kwargs, "messages": list(kwargs["messages"])})
-        return left.pop(0)
-    return NS(beta=NS(messages=NS(stream=stream)), calls=calls)
+def event(**data):
+    return StreamEvent(uuid="u", session_id="s", event=data)
 
 
 def text(*parts):
-    return FakeStream(parts, [NS(type="text", text="".join(parts))], "end_turn")
+    deltas = [event(type="content_block_delta", delta={"type": "text_delta", "text": p}) for p in parts]
+    return [event(type="message_start", message={"usage": {"input_tokens": 5}}), *deltas,
+            event(type="content_block_stop"), event(type="message_stop")]
+
+
+def result(subtype="success", is_error=False, **more):
+    return ResultMessage(subtype=subtype, duration_ms=1, duration_api_ms=1, is_error=is_error,
+                         num_turns=1, session_id="s", **more)
+
+
+class FakeClaude:
+    """Stands in for ClaudeSDKClient. Each turn is a list of messages; None waits for an interruption."""
+
+    def __init__(self, *turns):
+        self.turns, self.prompts, self.options = list(turns), [], []
+        self.interrupted = False
+        self.closed = 0
+
+    def __call__(self, options):
+        self.options.append(options)
+        return self
+
+    async def connect(self):
+        pass
+
+    async def disconnect(self):
+        self.closed += 1
+
+    async def query(self, prompt):
+        self.prompts.append(prompt)
+
+    async def interrupt(self):
+        self.interrupted = True
+
+    async def receive_response(self):
+        for message in self.turns.pop(0):
+            while message is None and not self.interrupted:
+                await asyncio.sleep(0.01)
+            if message is not None:
+                yield message
+        yield result("error_during_execution", True) if self.interrupted else result()
 
 
 def test_reply_is_split_into_sentences(config):
     said = []
-    client = fake_client(text("Good eve", "ning. All is", " well."))
-    assert Brain(config, Toolbox(config), client).ask("hi", said.append) == "Good evening. All is well."
+    claude = FakeClaude(text("Good eve", "ning. All is", " well."))
+    assert Brain(config, Toolbox(config), claude).ask("hi", said.append) == "Good evening. All is well."
     assert said == ["Good evening.", "All is well."]
 
 
-def test_tool_round_trip(config):
-    use = NS(type="tool_use", id="t1", name="set_timer", input={"seconds": 60, "label": "tea"})
-    client = fake_client(FakeStream([], [use], "tool_use"), text("Timer set."))
+def test_claude_gets_only_our_tools_and_never_an_api_key(config):
+    claude = FakeClaude(text("Hi."))
+    Brain(config, Toolbox(config), claude).ask("hi")
+    options = claude.options[0]
+    assert options.tools == ["WebSearch"] and list(options.mcp_servers) == ["jarvis"]
+    assert options.setting_sources == [] and options.strict_mcp_config
+    assert options.permission_mode == "dontAsk" and "no-session-persistence" in options.extra_args
+    assert options.env["ANTHROPIC_API_KEY"] == "" and options.env["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
+
+
+def test_tools_run_and_stop_when_interrupted(config):
     box = Toolbox(config)
-    Brain(config, box, client).ask("one minute tea timer")
-    result = client.calls[1]["messages"][-1]["content"][0]
-    assert result["tool_use_id"] == "t1" and not result["is_error"] and "tea" in box.timers
+    brain = Brain(config, box, FakeClaude())
+    timer = next(d for d in box.definitions() if d["name"] == "set_timer")
+    call = brain._tool(timer).handler
+    reply = brain._run(call({"seconds": 60, "label": "tea"}))
+    assert not reply["is_error"] and "tea" in box.timers
     box.run("cancel_timer", {"label": "tea"})
+    brain.cancel.set()
+    assert brain._run(call({"seconds": 60, "label": "egg"}))["is_error"] and "egg" not in box.timers
 
 
-def test_interruption_drops_the_turn(config):
+def test_web_search_marks_the_conversation(config):
+    box = Toolbox(config)
+    brain = Brain(config, box, FakeClaude())
+    hook = brain._options().hooks["PreToolUse"][0]
+    assert hook.matcher == "WebSearch"
+    brain._run(hook.hooks[0]({}, None, None))
+    assert box.untrusted_seen
+
+
+def test_interruption(config):
     cancel = threading.Event()
-    client = fake_client(text("One. ", "Two. "), text("Hello."))
-    brain = Brain(config, Toolbox(config), client)
-    assert brain.ask("count", lambda s: cancel.set(), cancel) == "One."
-    brain.ask("hi")
-    assert len(client.calls[1]["messages"]) == 1
-    assert "cut off" in client.calls[1]["messages"][0]["content"]
+    claude = FakeClaude([*text("One. ", "Two. "), None])
+    assert Brain(config, Toolbox(config), claude).ask("count", lambda s: cancel.set(), cancel) == "One."
+    assert claude.interrupted
 
 
-def test_refusal_is_spoken_and_dropped(config):
-    brain = Brain(config, Toolbox(config), fake_client(FakeStream([], [], "refusal")))
-    assert "can't help" in brain.ask("x") and brain.messages == []
+def test_stuck_interruption_starts_fresh(config, monkeypatch):
+    monkeypatch.setattr(brain_module, "INTERRUPT_SECONDS", 0.1)
+    cancel = threading.Event()
+    claude = FakeClaude([*text("One. "), None], text("Hello."))
+
+    async def ignored():
+        pass
+    claude.interrupt = ignored
+    brain = Brain(config, Toolbox(config), claude)
+    brain.ask("count", lambda s: cancel.set(), cancel)
+    assert claude.closed == 1
+    assert brain.ask("hi") == "Hello." and len(claude.options) == 2
+
+
+def test_idle_conversation_starts_over(config):
+    claude = FakeClaude(text("One."), text("Two."), text("Three."))
+    box = Toolbox(config)
+    brain = Brain(config, box, claude)
+    brain.ask("a")
+    box.untrusted_seen = True
+    brain.ask("b")
+    assert len(claude.options) == 1 and box.untrusted_seen
+    brain.last_used = time.monotonic() - brain_module.IDLE_RESET_SECONDS - 1
+    brain.ask("c")
+    assert len(claude.options) == 2 and claude.closed == 1 and not box.untrusted_seen
+
+
+def test_problems_are_spoken(config):
+    def failed(error):
+        return [AssistantMessage([TextBlock("raw text")], "m", error=error), result(is_error=True)]
+    limit = RateLimitEvent(RateLimitInfo("rejected", resets_at=1797987600), "u", "s")
+    claude = FakeClaude(failed("authentication_failed"), [limit, *failed("rate_limit")],
+                        [result(stop_reason="refusal")], [result("error_max_turns", True)])
+    brain = Brain(config, Toolbox(config), claude)
+    assert "not signed in" in brain.ask("a")
+    assert "reached its limit. It resets" in brain.ask("b")
+    assert "can't help" in brain.ask("c")
+    assert "more steps" in brain.ask("d")
+
+
+def test_crash_is_spoken_and_recovered(config):
+    claude = FakeClaude([NS()], text("Back."))
+    claude.receive_response, good = None, claude.receive_response
+    brain = Brain(config, Toolbox(config), claude)
+    assert "went wrong" in brain.ask("a")
+    claude.receive_response = good
+    claude.turns.pop(0)
+    assert brain.ask("b") == "Back."
 
 
 def test_outside_text_makes_risky_tools_ask(config, monkeypatch):
@@ -117,7 +199,7 @@ def test_files_only_open_when_found_and_safe(config, tmp_path, monkeypatch):
 def test_memory(config):
     box = Toolbox(config)
     box.run("remember", {"fact": "Likes tea"})
-    assert "Likes tea" in Brain(config, box, fake_client()).system
+    assert "Likes tea" in Brain(config, box, FakeClaude()).system
     box.run("forget", {"words": "tea"})
     assert box.notes() == ""
 

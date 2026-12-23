@@ -16,7 +16,7 @@ enabled = false                    # web app for your phone; see README
 port = 8765
 
 [outlook]
-enabled = false                    # classic Outlook only. Email and calendar text goes to the Claude API
+enabled = false                    # classic Outlook only. Email and calendar text goes to Claude
 
 [home_assistant]
 enabled = false                    # also set HASS_TOKEN in .env

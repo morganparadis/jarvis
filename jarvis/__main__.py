@@ -1,31 +1,29 @@
-"""python -m jarvis [--text | --set-key | --connect-flow | --devices]"""
+"""python -m jarvis [--text | --sign-in | --connect-flow | --devices]"""
 import argparse
-import getpass
 import sys
 
 from . import config as settings
 
 
-def set_key():
-    key = getpass.getpass("Paste your Anthropic API key (it stays hidden), then press Enter: ").strip()
-    if not key:
-        sys.exit("Nothing entered.")
-    env = settings.ROOT / ".env"
-    lines = env.read_text("utf-8-sig").splitlines() if env.exists() else []
-    lines = [line for line in lines if not line.startswith("ANTHROPIC_API_KEY=")]
-    env.write_text("\n".join([*lines, f"ANTHROPIC_API_KEY={key}"]) + "\n", "utf-8")
-    print("Saved to .env, which git ignores.")
+def sign_in():
+    """Sign in with a Claude subscription. Claude Code on this PC shares this sign-in."""
+    import subprocess
+    from pathlib import Path
+
+    import claude_agent_sdk
+    claude = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude.exe"
+    sys.exit(subprocess.run([claude, "auth", "login"]).returncode)
 
 
 def main():
     parser = argparse.ArgumentParser(prog="jarvis")
     parser.add_argument("--text", action="store_true", help="type instead of talking")
-    parser.add_argument("--set-key", action="store_true", help="save your Anthropic API key")
+    parser.add_argument("--sign-in", action="store_true", help="sign in with your Claude subscription")
     parser.add_argument("--connect-flow", action="store_true", help="sign in to Flow Personal")
     parser.add_argument("--devices", action="store_true", help="list microphones and speakers")
     args = parser.parse_args()
-    if args.set_key:
-        return set_key()
+    if args.sign_in:
+        return sign_in()
     if args.connect_flow:
         from . import flow
         print("Opening Flow Personal in your browser. You have five minutes to sign in and allow Jarvis.")

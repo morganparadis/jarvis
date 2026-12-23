@@ -1,10 +1,16 @@
-"""The Claude conversation. Knows nothing about audio, so any channel can use it."""
+"""The Claude conversation. Knows nothing about audio, so any channel can use it.
+
+Runs on the Claude subscription signed in on this PC, through the Claude Agent SDK."""
+import asyncio
 import re
 import threading
 import time
 from datetime import datetime
 
-import anthropic
+from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ClaudeSDKError, HookMatcher,
+                              RateLimitEvent, ResultMessage, SdkMcpTool, StreamEvent, create_sdk_mcp_server)
+
+from .config import DATA
 
 SYSTEM = """You are Jarvis, a personal assistant the user talks to out loud. You are calm, capable, \
 and lightly dry-witted. Everything you write is read aloud by a speech synthesizer, so use plain \
@@ -20,29 +26,38 @@ The user keeps personal life and work separate, so keep the two apart when you l
 Their work includes a bank client. You have no connection to that client's systems. If the user starts \
 telling you confidential client details, ask them to keep it general, and never save such details."""
 
-WEB_SEARCH = {"type": "web_search_20260318", "name": "web_search", "max_uses": 3}
 MAX_STEPS = 12
 IDLE_RESET_SECONDS = 20 * 60
 MAX_CONTEXT_TOKENS = 100_000
+INTERRUPT_SECONDS = 10
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n+")
+ENVIRONMENT = {
+    # Blank, so a stray key can't switch Jarvis from the subscription to paid API use.
+    "ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": "",
+    # The signed-in account's own connectors (Slack, email, and so on) stay out of Jarvis.
+    "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+    "ENABLE_TOOL_SEARCH": "false",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+}
 
 
 class Brain:
-    def __init__(self, config, toolbox, client=None):
+    def __init__(self, config, toolbox, connect=ClaudeSDKClient):
         self.config = config
         self.toolbox = toolbox
-        self.client = client or anthropic.Anthropic()
+        self.connect = connect
         self.lock = threading.Lock()
+        self.client = None
+        self.cancel = threading.Event()
+        self.limit_resets = None
+        self.loop = asyncio.new_event_loop()
+        threading.Thread(target=self.loop.run_forever, daemon=True).start()
+        self.tool_lock = asyncio.Lock()
         self._reset()
 
     def _reset(self):
-        # History is only ever appended to: Claude's thinking blocks are tied to
-        # the exact conversation, so old messages can't be trimmed. Start fresh instead.
-        self.messages = []
-        self.container = None
         self.context_tokens = 0
         self.last_used = time.monotonic()
-        self.interrupted = None
         self.toolbox.untrusted_seen = False
         notes = self.toolbox.notes()
         self.system = SYSTEM + (f"\n\nThings the user asked you to remember:\n{notes}" if notes else "")
@@ -50,119 +65,140 @@ class Brain:
     def ask(self, text, on_sentence=lambda s: None, cancel=None):
         """Answer `text`, passing each sentence on as it arrives. Returns the full reply."""
         with self.lock:
-            idle = time.monotonic() - self.last_used > IDLE_RESET_SECONDS
-            if idle or self.context_tokens > MAX_CONTEXT_TOKENS:
-                self._reset()
-            cancel = cancel or threading.Event()
-            start = len(self.messages)
+            self.cancel = cancel or threading.Event()
             stamp = datetime.now().strftime("%A, %B %d, %Y, %I:%M %p")
-            note = f" The user cut off your reply to: {self.interrupted!r}." if self.interrupted else ""
-            self.interrupted = None
-            self.messages.append({"role": "user", "content": f"[{stamp}.{note}]\n{text}"})
             spoken = []
 
             def say(sentence):
                 sentence = re.sub(r"[*_`#]+", "", sentence).strip()
-                if sentence and not cancel.is_set():
+                if sentence and not self.cancel.is_set():
                     spoken.append(sentence)
                     on_sentence(sentence)
 
-            problem = None
+            turn = self._turn(f"[{stamp}.]\n{text}", say)
             try:
-                finished = self._run(say, cancel)
-                if not finished:
-                    self.interrupted = text
-            except anthropic.AuthenticationError:
-                problem = "My Anthropic API key isn't working. Please check it."
-            except anthropic.RateLimitError:
-                problem = "I'm being rate limited. Give me a minute."
-            except anthropic.APIConnectionError:
-                problem = "I can't reach Claude. Please check the internet connection."
-            except anthropic.APIStatusError as error:
-                print(f"[Claude API error {error.status_code}] {error.message}")
-                problem = "Claude returned an error. The details are in my window."
+                asyncio.run_coroutine_threadsafe(turn, self.loop).result()
             except Stopped as stop:
-                problem = str(stop)
+                say(str(stop))
             except Exception as error:
                 print(f"[error] {error!r}")
-                if "Could not resolve authentication" in str(error):
-                    print("Save a key with: .\\jarvis.ps1 --set-key")
-                    problem = "I don't have an Anthropic API key yet. My window shows how to add one."
-                else:
-                    problem = "Something went wrong. The details are in my window."
-            if problem or self.interrupted:
-                del self.messages[start:]  # drop the unfinished turn
-            if problem:
-                say(problem)
+                self._run(self._close())
+                say("I can't start Claude. The details are in my window." if isinstance(error, ClaudeSDKError)
+                    else "Something went wrong. The details are in my window.")
             self.last_used = time.monotonic()
             return " ".join(spoken)
 
-    def _run(self, say, cancel):
-        for _ in range(MAX_STEPS):
-            response = self._stream(say, cancel)
-            if response is None:
-                return False
-            self.messages.append({"role": "assistant", "content": response.content})
-            usage = response.usage
-            self.context_tokens = (usage.input_tokens + usage.output_tokens
-                                   + (usage.cache_read_input_tokens or 0)
-                                   + (usage.cache_creation_input_tokens or 0))
-            if getattr(response, "container", None):
-                self.container = response.container.id
-            if any(b.type == "web_search_tool_result" for b in response.content):
-                self.toolbox.untrusted_seen = True
-            if response.stop_reason == "end_turn":
-                return True
-            if response.stop_reason == "pause_turn":
-                continue
-            if response.stop_reason == "refusal":
-                raise Stopped("I can't help with that one.")
-            if response.stop_reason != "tool_use":
-                raise Stopped("I lost my train of thought. Could you ask that again?")
-            results = []
-            for block in response.content:
-                if block.type == "tool_use":
-                    if cancel.is_set():
-                        return False
-                    print(f"[tool] {block.name}")
-                    output, failed = self.toolbox.run(block.name, block.input)
-                    results.append({"type": "tool_result", "tool_use_id": block.id,
-                                    "content": output, "is_error": failed})
-            self.messages.append({"role": "user", "content": results})
-        raise Stopped("That took more steps than I allow myself, so I stopped.")
+    def close(self):
+        with self.lock:
+            self._run(self._close())
 
-    def _stream(self, say, cancel):
-        extra = {"container": self.container} if self.container else {}
-        buffer = ""
-        with self.client.beta.messages.stream(
-            model=self.config["model"],
-            max_tokens=16000,
-            output_config={"effort": self.config["effort"]},
-            cache_control={"type": "ephemeral"},
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-            system=self.system,
-            tools=[*self.toolbox.definitions(), WEB_SEARCH],
-            messages=self.messages,
-            **extra,
-        ) as stream:
-            for event in stream:
-                if cancel.is_set():
-                    return None
-                if event.type == "text":
-                    buffer += event.text
+    def _run(self, work):
+        return asyncio.run_coroutine_threadsafe(work, self.loop).result()
+
+    async def _close(self):
+        client, self.client = self.client, None
+        if client:
+            try:
+                await client.disconnect()
+            except Exception as error:
+                print(f"[closing Claude] {error!r}")
+
+    def _options(self):
+        tools = [self._tool(d) for d in self.toolbox.definitions()]
+        return ClaudeAgentOptions(
+            model=self.config["model"], effort=self.config["effort"], system_prompt=self.system,
+            # Web search is the only Claude Code tool Jarvis gets: no shell and no file access.
+            tools=["WebSearch"],
+            mcp_servers={"jarvis": create_sdk_mcp_server("jarvis", tools=tools)}, strict_mcp_config=True,
+            allowed_tools=["WebSearch", *(f"mcp__jarvis__{t.name}" for t in tools)], permission_mode="dontAsk",
+            hooks={"PreToolUse": [HookMatcher(matcher="WebSearch", hooks=[self._searching])]},
+            setting_sources=[], extra_args={"no-session-persistence": None}, env=ENVIRONMENT,
+            include_partial_messages=True, max_turns=MAX_STEPS, cwd=DATA)
+
+    async def _searching(self, details, tool_use_id, context):
+        self.toolbox.untrusted_seen = True
+        return {}
+
+    def _tool(self, definition):
+        name = definition["name"]
+
+        async def call(arguments):
+            async with self.tool_lock:  # one at a time, since a tool may stop to ask the user
+                if self.cancel.is_set():
+                    output, failed = "Not done: the user interrupted.", True
+                else:
+                    print(f"[tool] {name}")
+                    output, failed = await asyncio.to_thread(self.toolbox.run, name, arguments)
+            return {"content": [{"type": "text", "text": output}], "is_error": failed}
+        return SdkMcpTool(name, definition.get("description", ""), definition["input_schema"], call)
+
+    async def _turn(self, prompt, say):
+        idle = time.monotonic() - self.last_used > IDLE_RESET_SECONDS
+        if self.client and (idle or self.context_tokens > MAX_CONTEXT_TOKENS):
+            await self._close()
+        if not self.client:
+            self._reset()
+            client = self.connect(options=self._options())
+            await client.connect()
+            self.client = client
+        await self.client.query(prompt)
+        reading = asyncio.create_task(self._read(say))
+        while not reading.done():
+            if self.cancel.is_set():
+                await self.client.interrupt()
+                done, _ = await asyncio.wait([reading], timeout=INTERRUPT_SECONDS)
+                if not done:
+                    reading.cancel()
+                    await self._close()  # start fresh rather than hang
+                    return
+                break
+            await asyncio.wait([reading], timeout=0.05)
+        await reading
+
+    async def _read(self, say):
+        buffer, problem = "", None
+        async for message in self.client.receive_response():
+            if isinstance(message, StreamEvent):
+                event = message.event
+                kind = event["type"]
+                if kind == "message_start":
+                    usage = event["message"].get("usage") or {}
+                    self.context_tokens = sum(usage.get(k) or 0 for k in (
+                        "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                elif kind == "content_block_delta" and event["delta"]["type"] == "text_delta":
+                    buffer += event["delta"]["text"]
                     *ready, buffer = SENTENCE_END.split(buffer)
                     for sentence in ready:
                         say(sentence)
-                elif event.type == "content_block_stop" and buffer.strip():
-                    # Cited web answers arrive as several text blocks, so only
-                    # flush here when the sentence is really complete.
-                    if buffer.rstrip()[-1] in ".!?":
-                        say(buffer)
-                        buffer = ""
-            response = stream.get_final_message()
-        say(buffer)
-        return response
+                elif kind == "message_stop" or (kind == "content_block_stop" and buffer.rstrip()[-1:] in tuple(".!?")):
+                    # Cited web answers arrive as several text blocks, so a block's
+                    # end only counts when the sentence is really complete.
+                    say(buffer)
+                    buffer = ""
+            elif isinstance(message, AssistantMessage):
+                problem = message.error or problem
+            elif isinstance(message, RateLimitEvent):
+                self.limit_resets = message.rate_limit_info.resets_at
+            elif isinstance(message, ResultMessage) and not self.cancel.is_set():
+                say(buffer)
+                self._check(message, problem)
+
+    def _check(self, result, problem):
+        if result.stop_reason == "refusal":
+            raise Stopped("I can't help with that one.")
+        if result.subtype == "error_max_turns":
+            raise Stopped("That took more steps than I allow myself, so I stopped.")
+        if not result.is_error:
+            return
+        print(f"[Claude] {problem or result.subtype}: {result.result or result.errors}")
+        if problem == "authentication_failed":
+            print('Sign in again with: & ".\\Start Jarvis.cmd" --sign-in')
+            raise Stopped("I'm not signed in to Claude. My window shows how to sign in.")
+        if problem in ("rate_limit", "billing_error"):
+            when = self.limit_resets and datetime.fromtimestamp(self.limit_resets)
+            until = when.strftime(" It resets %A at %I:%M %p.").replace(" 0", " ") if when else ""
+            raise Stopped(f"Your Claude plan has reached its limit.{until}")
+        raise Stopped("Claude returned an error. The details are in my window.")
 
 
 class Stopped(Exception):
