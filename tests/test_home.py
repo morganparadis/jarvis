@@ -96,12 +96,18 @@ def test_nanoleaf(tmp_path, monkeypatch):
     monkeypatch.setattr(nanoleaf.urllib.request, "Request", lambda url, *a, **k: real(
         url.replace(":16021", f":{server.server_port}"), *a, **k))
     assert nanoleaf.tools(tmp_path / "none.bin") == []
-    vault.save(tmp_path / "n.bin", [{"id": "A", "address": "127.0.0.1", "token": "tok"}])
+    vault.save(tmp_path / "n.bin", [{"id": "A", "address": "127.0.0.1", "token": "tok", "name": "Lines F7"},
+                                   {"id": "B", "address": "127.0.0.1", "token": "two", "name": "Canvas"}])
     assert b"tok" not in (tmp_path / "n.bin").read_bytes()
     control = nanoleaf.tools(tmp_path / "n.bin")[0]
-    assert control.call({"power": "on", "color": "blue", "brightness": 40}) == "Done."
+    assert control.call({"lights": "lines", "power": "on", "color": "blue", "brightness": 40}) == "Done."
     assert seen == [("/api/v1/tok/state", {"on": {"value": True}, "hue": {"value": 225}, "sat": {"value": 100},
                                            "brightness": {"value": 40}})]
+    seen.clear()
+    control.call({"power": "off"})
+    assert [path for path, _ in seen] == ["/api/v1/tok/state", "/api/v1/two/state"]
+    with pytest.raises(nanoleaf.NanoleafError, match="There are: Lines F7, Canvas"):
+        control.call({"lights": "disco", "power": "on"})
     assert "Pick a color" in control.call({"color": "plaid"})
     server.shutdown()
 
@@ -321,3 +327,25 @@ def test_google_problems_are_explained(fake_google, tmp_path):
     account.state["refresh"], account.expires = "gone", 0
     with pytest.raises(google.GoogleError, match="--connect-google"):
         account.check()
+
+
+def test_pairing_keeps_earlier_panels(tmp_path, monkeypatch):
+    file = tmp_path / "n.bin"
+    vault.save(file, [{"id": "A", "address": "1", "token": "old"}, {"id": "B", "address": "2", "token": "stale"}])
+    monkeypatch.setattr(nanoleaf, "discover", lambda seconds=6: [("B", "3", "Canvas")])
+    monkeypatch.setattr(nanoleaf, "request", lambda *args: {"auth_token": "new"})
+    monkeypatch.setattr(nanoleaf.time, "sleep", lambda seconds: None)
+    nanoleaf.pair(file)
+    assert vault.load(file) == [{"id": "A", "address": "1", "token": "old"}, {"id": "B", "address": "3", "name": "Canvas",
+                                 "token": "new"}]
+
+
+def test_both_kinds_of_nanoleaf_announcement():
+    aurora = b"HTTP/1.1 200 OK\r\nnl-deviceid: AA:BB\r\nnl-devicename: Light Panels 1\r\n\r\n"
+    assert nanoleaf.identify(aurora) == ("AA:BB", "Light Panels 1")
+    assert nanoleaf.identify(b"HTTP/1.1 200 OK\r\nSERVER: a speaker\r\n\r\n") is None
+    question = nanoleaf.MDNS_QUESTION[12:]
+    canvas = (b"\0\0\x84\0\0\1\0\1\0\0\0\1" + question + b"\xc0\x0c\0\x0c\0\1\0\0\0\x78\0\x0e\x0bCanvas ABCD\xc0\x0c"
+              + b"\xc0\x30\0\x10\x80\1\0\0\0\x78\0\x15\x14id=12:34:56:78:9A:BC")
+    assert nanoleaf.identify(canvas) == ("12:34:56:78:9A:BC", "Canvas ABCD")
+    assert nanoleaf.identify(canvas.replace(b"_nanoleafapi", b"_other_thing")) is None

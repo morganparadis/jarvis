@@ -64,7 +64,7 @@ To disconnect, delete `data/google.bin` and remove the app at <https://myaccount
 
 ## Optional: Nanoleaf lights
 
-Run `& ".\Start Jarvis.cmd" --connect-nanoleaf`, then hold the power button on the panels for 5 to 7 seconds until the light flashes. Restart Jarvis and say, "Turn the panels blue."
+Run `& ".\Start Jarvis.cmd" --connect-nanoleaf`. Then, in the Nanoleaf app, open each set's settings and tap **Connect to API**. If that isn't there, hold the set's power button for 5 to 7 seconds until its light flashes. Restart Jarvis and say, "Turn the Lines blue." Run it again to add more sets.
 
 ## Optional: smart home
 
