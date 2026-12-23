@@ -4,6 +4,7 @@ faster-whisper
 openwakeword
 kokoro-onnx
 piper-tts
+segno
 sounddevice
 pywin32
 tzdata

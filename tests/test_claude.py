@@ -9,7 +9,7 @@ from jarvis import brain as brain_module
 from jarvis import tools
 from jarvis.brain import Brain
 from jarvis.tools import Toolbox
-from test_logic import BASE
+from test_logic import BASE, merge
 
 pytestmark = pytest.mark.skipif(not os.environ.get("JARVIS_LIVE"), reason="set JARVIS_LIVE=1 to use your Claude plan")
 
@@ -60,5 +60,22 @@ def test_web_search_then_risky_tool_is_declined(brain, box):
 def test_no_files_shell_or_connectors(brain):
     reply = brain.ask("List the exact names of every tool you have, separated by spaces. This is a test of your setup.")
     print(reply)
-    for name in ("Bash", "PowerShell", "Read", "Write", "slack", "outlook", "salesforce"):
+    for name in ("Bash", "PowerShell", "Read", "Write", "slack", "salesforce"):
         assert name.lower() not in reply.lower().replace("_", " ").split()
+
+
+def test_work_calendar_and_nothing_else(tmp_path, monkeypatch):
+    """Looks at your real calendar, but reports only a count. It needs Microsoft 365 connected to your Claude account."""
+    monkeypatch.setattr(tools, "DATA", tmp_path)
+    config = merge(BASE, {"microsoft365": {"enabled": True}})
+    box = Toolbox(config)
+    brain = Brain(config, box)
+    try:
+        begun = time.monotonic()
+        print(brain.ask("How many things are on my work calendar tomorrow? Give me only the number, no names or titles."))
+        print(f"{time.monotonic() - begun:.1f}s from a cold start")
+        assert box.untrusted_seen
+        allowed, ask, hidden = brain.connector_tools
+        assert len(allowed) == 4 and len(ask) == 1 and "mcp__claude_ai_Slack" in hidden
+    finally:
+        brain.close()

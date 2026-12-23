@@ -1,4 +1,4 @@
-# Starts Jarvis. Options: --text, --sign-in, --connect-flow, --devices
+# Starts Jarvis. Add --help to see the options.
 Set-Location $PSScriptRoot
 $line = Select-String -Path config.toml -Pattern '^\s*runtime_dir\s*=\s*"([^"]+)"' | Select-Object -First 1
 if (-not $line) { throw "config.toml is missing. Run setup.ps1 first." }

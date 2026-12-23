@@ -90,6 +90,7 @@ def test_claude_gets_only_our_tools_and_never_an_api_key(config):
     assert options.tools == ["WebSearch"] and list(options.mcp_servers) == ["jarvis"]
     assert options.setting_sources == [] and options.strict_mcp_config
     assert options.permission_mode == "dontAsk" and "no-session-persistence" in options.extra_args
+    assert options.disallowed_tools == [] and not any("claude_ai" in t for t in options.allowed_tools)
     assert options.env["ANTHROPIC_API_KEY"] == "" and options.env["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
 
 
@@ -214,10 +215,10 @@ def test_tasks_stay_in_their_area(config):
 
 
 def test_optional_tools_follow_config(config):
-    assert "read_email" not in Toolbox(config).tools
-    on = merge(config, {"outlook": {"enabled": True}, "home_assistant": {"enabled": True}})
+    assert "control_home_device" not in Toolbox(config).tools
+    on = merge(config, {"home_assistant": {"enabled": True}})
     box = Toolbox(on)
-    assert {"read_email", "draft_email", "control_home_device"} <= set(box.tools)
+    assert "control_home_device" in box.tools
     assert "not allowed" in box.run("control_home_device", {"entity_id": "lock.front", "action": "turn_off"})[0]
 
 

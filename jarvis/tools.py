@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 from anthropic import beta_tool
 
+from . import calls, google, nanoleaf
 from .config import DATA
 
 MEDIA_KEYS = {"play_pause": 0xB3, "next_track": 0xB0, "previous_track": 0xB1,
@@ -72,8 +73,11 @@ class Toolbox:
 
     def _build(self):
         tools = self._pc_tools()
-        if self.config["outlook"]["enabled"]:
-            tools += self._outlook_tools()
+        if self.config["google"]["enabled"]:
+            tools += google.tools(DATA / "google.bin", self)
+        tools += nanoleaf.tools(DATA / "nanoleaf.bin")
+        if self.config["calls"]["enabled"]:
+            tools += calls.tools()
         if self.config["home_assistant"]["enabled"]:
             tools += self._home_tools()
         if self.config["flow"]["enabled"]:
@@ -272,69 +276,6 @@ class Toolbox:
         return [add_task, list_tasks, finish_task, open_app, open_website, media_control, set_timer, list_timers, cancel_timer,
                 find_files, open_file, remember, forget]
 
-    def _outlook_tools(self):
-        @beta_tool
-        def read_calendar(start_date: str, days: int = 1) -> str:
-            """Read the user's Outlook calendar.
-
-            Args:
-                start_date: First day, as YYYY-MM-DD.
-                days: Number of days, up to 14.
-            """
-            self.untrusted_seen = True
-            start = datetime.strptime(start_date, "%Y-%m-%d")
-            end = start + timedelta(days=max(1, min(days, 14)))
-            items = outlook().GetNamespace("MAPI").GetDefaultFolder(9).Items
-            items.Sort("[Start]")
-            items.IncludeRecurrences = True
-            fmt = "%m/%d/%Y %I:%M %p"
-            items = items.Restrict(f"[Start] < '{end.strftime(fmt)}' AND [End] > '{start.strftime(fmt)}'")
-            lines = []
-            item = items.GetFirst()
-            while item is not None and len(lines) < 60:
-                when = "all day" if item.AllDayEvent else f"{item.Start:%I:%M %p} to {item.End:%I:%M %p}"
-                lines.append(f"{item.Start:%A %B %d}, {when}: {item.Subject} ({item.Location or 'no location'})")
-                item = items.GetNext()
-            return "\n".join(lines) or "Nothing scheduled."
-
-        @beta_tool
-        def read_email(count: int = 5, unread_only: bool = True) -> str:
-            """Read the newest messages in the user's Outlook inbox.
-
-            Args:
-                count: How many, up to 15.
-                unread_only: Whether to skip messages already read.
-            """
-            self.untrusted_seen = True
-            items = outlook().GetNamespace("MAPI").GetDefaultFolder(6).Items
-            if unread_only:
-                items = items.Restrict("[UnRead] = True")
-            items.Sort("[ReceivedTime]", True)
-            out = []
-            item = items.GetFirst()
-            while item is not None and len(out) < max(1, min(count, 15)):
-                if item.Class == 43:  # an email, not a meeting request or receipt
-                    out.append(f"From: {item.SenderName}\nReceived: {item.ReceivedTime:%A %B %d %I:%M %p}\n"
-                               f"Subject: {item.Subject}\n{(item.Body or '')[:2000]}")
-                item = items.GetNext()
-            return "\n---\n".join(out) or "No messages."
-
-        @beta_tool
-        def draft_email(to: str, subject: str, body: str) -> str:
-            """Save an email in Outlook's Drafts folder for the user to review and send.
-
-            Args:
-                to: Recipient address or name.
-                subject: Subject line.
-                body: Plain text message.
-            """
-            mail = outlook().CreateItem(0)
-            mail.To, mail.Subject, mail.Body = to, subject, body
-            mail.Save()
-            return "Saved to Drafts. It has not been sent."
-
-        return [read_calendar, read_email, draft_email]
-
     def _home_tools(self):
         base = self.config["home_assistant"]["url"].rstrip("/")
 
@@ -379,13 +320,6 @@ class Toolbox:
             return "Done."
 
         return [list_home_devices, control_home_device]
-
-
-def outlook():
-    import pythoncom
-    import win32com.client
-    pythoncom.CoInitialize()  # tools run on worker threads
-    return win32com.client.Dispatch("Outlook.Application")
 
 
 def start_menu_apps():

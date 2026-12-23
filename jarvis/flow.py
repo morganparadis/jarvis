@@ -2,19 +2,16 @@
 
 Sign-in happens in the browser. The resulting tokens are encrypted for this
 Windows account and kept in data/flow.bin."""
-import base64
-import hashlib
 import json
 import re
-import secrets
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
+from . import oauth, vault
 from .config import DATA
 
 BASE = "https://personal.flowrmm.com"
@@ -55,17 +52,14 @@ def post_json(*args, **kwargs):
 
 
 def save(state):
-    import win32crypt
-    DATA.mkdir(exist_ok=True)
-    (DATA / "flow.bin").write_bytes(win32crypt.CryptProtectData(json.dumps(state).encode()))
+    vault.save(DATA / "flow.bin", state)
 
 
 def load():
-    import win32crypt
-    file = DATA / "flow.bin"
-    if not file.exists():
+    state = vault.load(DATA / "flow.bin")
+    if not state:
         raise FlowError("Not signed in to Flow. Run .\\jarvis.ps1 --connect-flow")
-    return json.loads(win32crypt.CryptUnprotectData(file.read_bytes())[1])
+    return state
 
 
 def store_tokens(client_id, reply, old_refresh=None):
@@ -77,40 +71,13 @@ def store_tokens(client_id, reply, old_refresh=None):
 
 
 def sign_in(open_browser=webbrowser.open, timeout=300):
-    """OAuth with PKCE: the browser signs in, then hands a one-time code to this PC."""
-    redirect = f"http://127.0.0.1:{CALLBACK_PORT}/callback"
-    verifier, expected = secrets.token_urlsafe(64), secrets.token_urlsafe(24)
-    answer = {}
-
-    class Callback(BaseHTTPRequestHandler):
-        def do_GET(self):
-            url = urllib.parse.urlparse(self.path)
-            query = dict(urllib.parse.parse_qsl(url.query))
-            good = url.path == "/callback" and secrets.compare_digest(
-                query.get("state", "").encode(), expected.encode())
-            if good:
-                answer.update(query)
-            self.send_response(200 if good else 400)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(b"You can close this tab and go back to Jarvis." if good else b"Not a valid sign-in.")
-
-        def log_message(self, *args):
-            pass
-
-    with HTTPServer(("127.0.0.1", CALLBACK_PORT), Callback) as server:
-        client_id = post_json(f"{BASE}/oauth/register", {
-            "client_name": "Jarvis", "redirect_uris": [redirect], "scope": SCOPE,
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"], "token_endpoint_auth_method": "none"})["client_id"]
-        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-        open_browser(f"{BASE}/oauth/authorize?" + urllib.parse.urlencode({
-            "response_type": "code", "client_id": client_id, "redirect_uri": redirect, "scope": SCOPE,
-            "state": expected, "code_challenge": challenge, "code_challenge_method": "S256", "resource": MCP}))
-        server.timeout = 1
-        deadline = time.time() + timeout
-        while not answer and time.time() < deadline:
-            server.handle_request()
+    redirect = oauth.redirect(CALLBACK_PORT)
+    client_id = post_json(f"{BASE}/oauth/register", {
+        "client_name": "Jarvis", "redirect_uris": [redirect], "scope": SCOPE,
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"], "token_endpoint_auth_method": "none"})["client_id"]
+    answer, verifier = oauth.browser_code(f"{BASE}/oauth/authorize", {
+        "client_id": client_id, "scope": SCOPE, "resource": MCP}, CALLBACK_PORT, open_browser, timeout)
     if "code" not in answer:
         raise FlowError(f"Flow sign-in did not finish: {answer.get('error', 'timed out')}")
     if answer.get("iss", BASE).rstrip("/") != BASE:
